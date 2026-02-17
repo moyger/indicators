@@ -1,0 +1,217 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © Edgerunner Trading System
+
+//@version=6
+indicator("Edgerunner Trend Composite [Timeframe Adaptive]", shorttitle="ER-TC", overlay=false)
+
+// Timeframe Adaptation Settings
+timeframeMultiplier = input.float(1.0, "Timeframe Multiplier", minval=0.1, maxval=10, step=0.1, tooltip="Adjust for different timeframes: 0.2 for 1H (daily/6), 1.0 for Daily, 5 for Weekly")
+
+// Base periods (optimized for daily)
+baseMAPeriod = 125
+baseCCIPeriod = 125
+baseBBPeriod = 125
+baseKCPeriod = 125
+baseStochPeriod = 125
+baseATRPeriod = 125
+
+// Adjusted periods based on timeframe
+maPeriod = math.round(baseMAPeriod * timeframeMultiplier)
+cciPeriod = math.round(baseCCIPeriod * timeframeMultiplier)
+bbPeriod = math.round(baseBBPeriod * timeframeMultiplier)
+kcPeriod = math.round(baseKCPeriod * timeframeMultiplier)
+stochPeriod = math.round(baseStochPeriod * timeframeMultiplier)
+atrPeriod = math.round(baseATRPeriod * timeframeMultiplier)
+
+// Component Settings
+maROCPeriod = input.int(5, "MA ROC Period", minval=1)
+maROCBullThreshold = input.float(0.0, "MA Trend Bull Threshold", step=0.1)
+maROCBearThreshold = input.float(0.0, "MA Trend Bear Threshold", step=0.1)
+
+stochSmoothing = input.int(5, "StochClose Smoothing", minval=1)
+stochBullThreshold = input.float(60, "StochClose Bull Threshold", minval=0, maxval=100)
+stochBearThreshold = input.float(40, "StochClose Bear Threshold", minval=0, maxval=100)
+
+cciBullThreshold = input.float(100, "CCI Close Bull Threshold")
+cciBearThreshold = input.float(-100, "CCI Close Bear Threshold")
+
+bbStdDev = input.float(1.0, "Bollinger Bands StdDev", minval=0.1)
+kcMultiplier = input.float(2.0, "Keltner Channels ATR Multiplier", minval=0.1)
+
+// 1. Moving Average Trend
+ma = ta.sma(close, maPeriod)
+maROC = (ma - ma[maROCPeriod]) / ma[maROCPeriod] * 100
+maTrendSignal = maROC > maROCBullThreshold ? 1 : maROC < maROCBearThreshold ? -1 : 0
+
+// 2. CCI Close (TradingView Default Method - based on closing prices only)
+src_cci = close  // Using close instead of typical price
+ma_cci = ta.sma(src_cci, cciPeriod)
+cciClose = (src_cci - ma_cci) / (0.015 * ta.dev(src_cci, cciPeriod))
+cciSignal = cciClose > cciBullThreshold ? 1 : cciClose < cciBearThreshold ? -1 : 0
+
+// 3. Bollinger Bands
+bbBasis = ta.sma(close, bbPeriod)
+bbDev = bbStdDev * ta.stdev(close, bbPeriod)
+bbUpper = bbBasis + bbDev
+bbLower = bbBasis - bbDev
+bbSignal = close > bbUpper ? 1 : close < bbLower ? -1 : 0
+
+// 4. Keltner Channels
+kcBasis = ta.ema(close, kcPeriod)
+kcATR = ta.atr(atrPeriod)
+kcUpper = kcBasis + (kcMultiplier * kcATR)
+kcLower = kcBasis - (kcMultiplier * kcATR)
+kcSignal = close > kcUpper ? 1 : close < kcLower ? -1 : 0
+
+// 5. StochClose (Stochastic based on closing prices)
+stochCloseLowest = ta.lowest(close, stochPeriod)
+stochCloseHighest = ta.highest(close, stochPeriod)
+stochCloseRaw = stochCloseHighest != stochCloseLowest ? (close - stochCloseLowest) / (stochCloseHighest - stochCloseLowest) * 100 : 50
+stochClose = ta.sma(stochCloseRaw, stochSmoothing)
+stochSignal = stochClose > stochBullThreshold ? 1 : stochClose < stochBearThreshold ? -1 : 0
+
+// Calculate Trend Composite
+trendComposite = maTrendSignal + cciSignal + bbSignal + kcSignal + stochSignal
+
+// Calculate ATR for stop loss calculations
+atrValue = ta.atr(atrPeriod)
+
+// Plotting
+compositeColor = trendComposite > 0 ? color.green : trendComposite < 0 ? color.red : color.gray
+plot(trendComposite, title="Trend Composite", color=compositeColor, style=plot.style_columns, linewidth=2)
+plot(atrValue, title="ATR", color=color.yellow, display=display.data_window) // Hidden plot for webhook access
+
+// Reference lines
+hline(5, "Max Bullish", color=color.green, linestyle=hline.style_dotted)
+hline(3, "Strong Bullish", color=color.new(color.green, 50), linestyle=hline.style_dotted)
+hline(1, "Weak Bullish", color=color.new(color.green, 70), linestyle=hline.style_dotted)
+hline(0, "Neutral", color=color.gray)
+hline(-1, "Weak Bearish", color=color.new(color.red, 70), linestyle=hline.style_dotted)
+hline(-3, "Strong Bearish", color=color.new(color.red, 50), linestyle=hline.style_dotted)
+hline(-5, "Max Bearish", color=color.red, linestyle=hline.style_dotted)
+
+// Component breakdown table
+var table componentTable = table.new(position.top_right, 6, 2, bgcolor=color.new(color.black, 90))
+if barstate.islast
+    table.cell(componentTable, 0, 0, "Component", text_color=color.white)
+    table.cell(componentTable, 1, 0, "MA Trend", text_color=color.white)
+    table.cell(componentTable, 2, 0, "CCI Close", text_color=color.white)
+    table.cell(componentTable, 3, 0, "BB", text_color=color.white)
+    table.cell(componentTable, 4, 0, "KC", text_color=color.white)
+    table.cell(componentTable, 5, 0, "StochClose", text_color=color.white)
+    
+    table.cell(componentTable, 0, 1, "Signal", text_color=color.white)
+    table.cell(componentTable, 1, 1, str.tostring(maTrendSignal), text_color=maTrendSignal > 0 ? color.green : maTrendSignal < 0 ? color.red : color.gray)
+    table.cell(componentTable, 2, 1, str.tostring(cciSignal), text_color=cciSignal > 0 ? color.green : cciSignal < 0 ? color.red : color.gray)
+    table.cell(componentTable, 3, 1, str.tostring(bbSignal), text_color=bbSignal > 0 ? color.green : bbSignal < 0 ? color.red : color.gray)
+    table.cell(componentTable, 4, 1, str.tostring(kcSignal), text_color=kcSignal > 0 ? color.green : kcSignal < 0 ? color.red : color.gray)
+    table.cell(componentTable, 5, 1, str.tostring(stochSignal), text_color=stochSignal > 0 ? color.green : stochSignal < 0 ? color.red : color.gray)
+
+// ═══════════════════════════════════════════════════════════════════
+// 📊 TRADING CONFIGURATION SETTINGS
+// ═══════════════════════════════════════════════════════════════════
+
+// ATR Stop Loss Settings
+atrMultiplier = input.float(3.0, "ATR Multiplier for Stop Loss", minval=1.0, maxval=10.0, step=0.1, tooltip="Distance from entry price for initial stop loss (3.0 = 3×ATR)")
+
+// Trailing Stop Settings  
+trailingPercent = input.float(3.0, "Trailing Stop %", minval=0.5, maxval=10.0, step=0.1, tooltip="Callback rate for Bybit trailing stops")
+
+// Position Sizing Method
+positionSizingMethod = input.string("Risk %", "Position Sizing", options=["Risk %", "Fixed Quantity"], tooltip="Method for determining position size")
+riskPercent = input.float(1.0, "Risk % per Trade", minval=0.1, maxval=10.0, step=0.1, tooltip="Percentage of account to risk per trade")
+fixedQuantity = input.float(100.0, "Fixed Quantity", minval=0.01, step=0.01, tooltip="Fixed position size (used when Fixed Quantity is selected)")
+
+// Order Type Settings
+defaultOrderType = input.string("Market", "Default Order Type", options=["Market", "Limit"], tooltip="Default order type for webhook alerts")
+
+// Alert conditions - Zero-line crosses (Arthur Hill approach)
+longEntry = ta.crossover(trendComposite, 0)    // Red to Green (Bearish to Bullish)
+shortEntry = ta.crossunder(trendComposite, 0)  // Green to Red (Bullish to Bearish)
+
+// Optional: Strong signal confirmations for additional alerts
+strongLongEntry = ta.crossover(trendComposite, 3)
+strongShortEntry = ta.crossunder(trendComposite, -3)
+
+// Exit conditions (optional - positions can be managed by trailing stops)
+neutralSignal = ta.cross(trendComposite, 0)    // Any zero-line cross
+
+// Standard alerts (for reference)
+alertcondition(longEntry, title="Bullish Zero Cross", message="Trend Composite crossed above 0 (Red to Green)")
+alertcondition(shortEntry, title="Bearish Zero Cross", message="Trend Composite crossed below 0 (Green to Red)")
+alertcondition(strongLongEntry, title="Strong Bullish Signal", message="Trend Composite crossed above +3")
+alertcondition(strongShortEntry, title="Strong Bearish Signal", message="Trend Composite crossed below -3")
+
+// ═══════════════════════════════════════════════════════════════════
+// 🚨 BYBIT WEBHOOK ALERTS (Use these input settings automatically)
+// ═══════════════════════════════════════════════════════════════════
+
+// Zero-Line Crosses (Primary Entry Signals) - Static messages to avoid Pine Script concatenation errors
+alertcondition(longEntry, title="🟢 Long Entry (Zero Cross)", 
+     message='{"token":"k9P$Xz83!vW@b12N#rTe","trendComposite":{{plot_0}},"atrValue":{{plot_1}},"symbol":"{{ticker}}","action":"buy","orderType":"Market","atrMultiplier":3.0,"trailingPercent":3.0,"useTrailingStop":true,"positionSizing":"Risk %","riskPercent":1.0,"fixedQuantity":100.0,"timestamp":"{{time}}","price":"{{close}}"}')
+
+alertcondition(shortEntry, title="🔴 Short Entry (Zero Cross)", 
+     message='{"token":"k9P$Xz83!vW@b12N#rTe","trendComposite":{{plot_0}},"atrValue":{{plot_1}},"symbol":"{{ticker}}","action":"sell","orderType":"Market","atrMultiplier":3.0,"trailingPercent":3.0,"useTrailingStop":true,"positionSizing":"Risk %","riskPercent":1.0,"fixedQuantity":100.0,"timestamp":"{{time}}","price":"{{close}}"}')
+
+// Strong Signal Confirmations (Higher Confidence) - Tighter trailing for strong signals  
+alertcondition(strongLongEntry, title="🚀 Strong Long (+3)", 
+     message='{"token":"k9P$Xz83!vW@b12N#rTe","trendComposite":{{plot_0}},"atrValue":{{plot_1}},"symbol":"{{ticker}}","action":"buy","orderType":"Market","atrMultiplier":3.0,"trailingPercent":2.4,"useTrailingStop":true,"positionSizing":"Risk %","riskPercent":1.0,"fixedQuantity":100.0,"timestamp":"{{time}}","price":"{{close}}"}')
+
+alertcondition(strongShortEntry, title="🚀 Strong Short (-3)", 
+     message='{"token":"k9P$Xz83!vW@b12N#rTe","trendComposite":{{plot_0}},"atrValue":{{plot_1}},"symbol":"{{ticker}}","action":"sell","orderType":"Market","atrMultiplier":3.0,"trailingPercent":2.4,"useTrailingStop":true,"positionSizing":"Risk %","riskPercent":1.0,"fixedQuantity":100.0,"timestamp":"{{time}}","price":"{{close}}"}')
+
+// Optional: Neutral/Exit Signal (for manual position management)
+alertcondition(neutralSignal, title="⚪ Neutral Signal", 
+     message='{"token":"k9P$Xz83!vW@b12N#rTe","trendComposite":{{plot_0}},"symbol":"{{ticker}}","action":"close","timestamp":"{{time}}","price":"{{close}}"}')
+
+// ═══════════════════════════════════════════════════════════════════
+// 📋 SETUP GUIDE - ATR TRAILING STOPS WITH CONFIGURABLE SETTINGS  
+// ═══════════════════════════════════════════════════════════════════
+//
+// 🎛️ **INDICATOR SETTINGS** (For reference and analysis):
+//    ┌─ ATR Multiplier: 3.0 (3×ATR stop distance - wider stops)
+//    ├─ Trailing %: 3.0% (Bybit callback rate for trailing)
+//    ├─ Position Sizing: "Risk %" or "Fixed Quantity"
+//    ├─ Risk % per Trade: 1.0% (of account balance)
+//    ├─ Fixed Quantity: 100.0 (when using fixed sizing)
+//    └─ Order Type: "Market" or "Limit"
+//
+// 🚨 **ALERT TYPES** (Default settings in webhook messages):
+//    🟢 Long Entry (Zero Cross)  - TC: 0→+1 (Red→Green histogram)
+//    🔴 Short Entry (Zero Cross) - TC: 0→-1 (Green→Red histogram)
+//    🚀 Strong Long (+3)         - TC crosses +3 (High confidence, tighter trailing)
+//    🚀 Strong Short (-3)        - TC crosses -3 (High confidence, tighter trailing)
+//    ⚪ Neutral Signal           - Any zero cross (Optional exits)
+//
+// ⚙️ **HOW TO CUSTOMIZE SETTINGS**:
+//    1. Add indicator to chart and set up alerts normally
+//    2. To change trading parameters, edit the alert message manually:
+//       • "atrMultiplier": 3.0      → Change ATR stop distance
+//       • "trailingPercent": 3.0    → Change trailing stop rate
+//       • "positionSizing": "Risk %" → Change to "Fixed Quantity"
+//       • "riskPercent": 1.0        → Change risk percentage
+//       • "fixedQuantity": 100.0    → Change fixed position size
+//    3. Default alerts use Risk % method with 1% risk and 3×ATR stops
+//    4. Strong signals automatically use 20% tighter trailing (2.4%)
+//
+// 🎯 **POSITION SIZING OPTIONS**:
+//    • **Risk %**: Uses risk percentage + ATR stop for consistent risk
+//    • **Fixed Quantity**: Uses exact quantity regardless of volatility
+//    
+//    Example with Risk %:
+//    - Account: $1000, Risk: 1%, ATR Stop Distance: $2
+//    - Position Size: $10 risk ÷ $2 stop = 5 units
+//
+// 🔧 **CUSTOM ALERT MESSAGE EXAMPLE**:
+//    For 2% risk with fixed 0.05 quantity backup:
+//    {"token":"k9P$Xz83!vW@b12N#rTe","trendComposite":{{plot_0}},
+//     "atrValue":{{plot_1}},"symbol":"{{ticker}}","action":"buy",
+//     "atrMultiplier":2.5,"trailingPercent":4.0,"useTrailingStop":true,
+//     "positionSizing":"Risk %","riskPercent":2.0,"fixedQuantity":0.05}
+//
+// 📊 **RECOMMENDED SETTINGS**:
+//    • Conservative: ATR×3, Trail 2%, Risk 0.5%
+//    • Balanced: ATR×3, Trail 3%, Risk 1% (Default)  
+//    • Aggressive: ATR×2, Trail 4%, Risk 2%
+//
+// ═══════════════════════════════════════════════════════════════════

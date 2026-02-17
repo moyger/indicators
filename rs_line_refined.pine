@@ -1,0 +1,220 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © Edgerunner Trading System
+// Inspired by TraderLion RS Line & John Muchow's RS Line implementation
+
+//@version=6
+indicator("RS Line - TraderLion Style", shorttitle="RS Line", overlay=false, format=format.price, precision=4, max_bars_back=5000)
+
+// ============================================================================
+// INPUT PARAMETERS
+// ============================================================================
+
+// Check if on index or futures
+onIndexSymbol = syminfo.type == "index"
+onFuturesSymbol = syminfo.type == "futures"
+
+// Index/Benchmark settings
+benchmark_symbol = input.symbol("SPY", "Benchmark Index", group="Calculation Settings")
+smoothing_type = input.string("SMA", "RS Line Smoothing Type", options=["None", "SMA", "EMA", "SMMA (RMA)", "WMA"], group="Calculation Settings")
+smoothing_length = input.int(10, "Smoothing Length", minval=1, maxval=50, group="Calculation Settings")
+percentile_length = input.int(252, "RS Rating Lookback Period", minval=100, maxval=504, tooltip="Period for calculating RS Rating (1-99)", group="Calculation Settings")
+
+// Display settings
+show_rs_line = input.bool(true, "Show RS Line", group="Display Settings")
+direction_based_color = input.bool(true, "Direction-Based Coloring", group="Display Settings", inline="color")
+color_up = input.color(#00BFFF, "Up", group="Display Settings", inline="color")
+color_down = input.color(#FF1493, "Down", group="Display Settings", inline="color")
+line_width = input.int(2, "Line Width", minval=1, maxval=5, group="Display Settings")
+
+// New High Detection
+show_rs_new_high_dots = input.bool(true, "Show RS New Highs Before Price (RSNHBP)", group="New High Detection")
+new_high_lookback = input.int(40, "New High Lookback Period", minval=10, maxval=200, group="New High Detection")
+new_high_color = input.color(color.new(#FF1493, 0), "New High Dot Color", group="New High Detection")
+dot_style = input.string("Circle", "Dot Style", options=["Circle", "Diamond", "Square", "Triangle Up", "Triangle Down", "Cross", "Plus"], group="New High Detection")
+
+// Moving Average
+show_ma = input.bool(false, "Show Moving Average", group="Moving Average", inline="ma")
+ma_type = input.string("SMA", "", options=["SMA", "EMA"], group="Moving Average", inline="ma")
+ma_length = input.int(50, "", minval=5, maxval=200, group="Moving Average", inline="ma")
+ma_color = input.color(#C6C8CC, "", group="Moving Average", inline="ma")
+
+// Info Table
+show_table = input.bool(true, "Show Info Table", group="Display Settings")
+
+// ============================================================================
+// CALCULATIONS
+// ============================================================================
+
+// Get benchmark data
+benchmark_close = request.security(benchmark_symbol, timeframe.period, close, gaps=barmerge.gaps_off)
+
+// Calculate the RS Line (Stock Price / Benchmark Price)
+rs_ratio = close / benchmark_close
+
+// Smoothing function
+smoothMA(source, length, type) =>
+    switch type
+        "None" => source
+        "SMA" => ta.sma(source, length)
+        "EMA" => ta.ema(source, length)
+        "SMMA (RMA)" => ta.rma(source, length)
+        "WMA" => ta.wma(source, length)
+        => source
+
+// Smooth the RS line
+rs_line_smoothed = smoothMA(rs_ratio, smoothing_length, smoothing_type)
+
+// Calculate Rate of Change (ROC) for RS Rating calculation
+symbol_roc = ta.roc(close, percentile_length)
+benchmark_roc = ta.roc(benchmark_close, percentile_length)
+rs_performance = symbol_roc - benchmark_roc
+
+// Calculate RS Rating (1-99 like IBD/TraderLion)
+rs_rating_raw = ta.percentrank(rs_performance, percentile_length)
+rs_rating = math.round(rs_rating_raw)
+rs_rating := rs_rating == 0 ? 1 : rs_rating  // Ensure minimum is 1
+
+// Direction-based color
+rs_direction_up = rs_line_smoothed > rs_line_smoothed[1]
+rs_color = direction_based_color ? (rs_direction_up ? color_up : color_down) : color_up
+
+// Moving Average
+rs_ma = ma_type == "SMA" ? ta.sma(rs_line_smoothed, ma_length) : ta.ema(rs_line_smoothed, ma_length)
+
+// ============================================================================
+// NEW HIGH DETECTION
+// ============================================================================
+
+// Check if we should display RS data (not on index or futures)
+displayRSData = not onIndexSymbol and not onFuturesSymbol
+
+// Detect RS Line new high
+rs_highest = ta.highest(rs_line_smoothed, new_high_lookback)
+rs_at_new_high = rs_line_smoothed >= rs_highest
+
+// Detect Price new high
+price_highest = ta.highest(close, new_high_lookback)
+price_at_new_high = close >= price_highest
+
+// RS New High Before Price (RSNHBP) - Key breakout signal
+rs_new_high_before_price = rs_at_new_high and not price_at_new_high
+
+// Get the dot shape style
+dot_shape = dot_style == "Circle" ? shape.circle : dot_style == "Diamond" ? shape.diamond : dot_style == "Square" ? shape.square : dot_style == "Triangle Up" ? shape.triangleup : dot_style == "Triangle Down" ? shape.triangledown : dot_style == "Cross" ? shape.xcross : dot_style == "Plus" ? shape.cross : shape.circle
+
+// ============================================================================
+// PLOTTING
+// ============================================================================
+
+// Plot the RS Line
+plot(show_rs_line and displayRSData ? rs_line_smoothed : na,
+     title="RS Line",
+     color=rs_color,
+     linewidth=line_width,
+     style=plot.style_line)
+
+// Plot Moving Average
+plot(show_ma and displayRSData ? rs_ma : na,
+     title="RS MA",
+     color=ma_color,
+     linewidth=1,
+     style=plot.style_line)
+
+// Plot RS New High dots
+plotshape(show_rs_new_high_dots and displayRSData and rs_at_new_high ? rs_line_smoothed : na,
+          title="RS New High",
+          location=location.absolute,
+          color=new_high_color,
+          style=dot_shape,
+          size=size.tiny)
+
+// ============================================================================
+// INFO TABLE
+// ============================================================================
+
+if show_table and barstate.islast and displayRSData
+    var table info_table = table.new(position.top_right, 2, 7, bgcolor=color.white, border_width=1)
+
+    // Determine RS Rating color
+    rs_rating_color = rs_rating >= 90 ? color.new(#00FF00, 0) :
+                      rs_rating >= 80 ? color.new(#41833A, 0) :
+                      rs_rating >= 50 ? color.new(#5778E7, 0) :
+                      rs_rating >= 30 ? color.new(#FFA500, 0) :
+                      color.new(#D15A25, 0)
+
+    // Header
+    table.cell(info_table, 0, 0, "Metric", text_color=color.black, text_size=size.small, bgcolor=color.new(color.gray, 80))
+    table.cell(info_table, 1, 0, "Value", text_color=color.black, text_size=size.small, bgcolor=color.new(color.gray, 80))
+
+    // RS Rating
+    table.cell(info_table, 0, 1, "RS Rating", text_color=color.black, text_size=size.small)
+    table.cell(info_table, 1, 1, str.tostring(rs_rating), text_color=rs_rating_color, text_size=size.large, bgcolor=color.new(rs_rating_color, 90))
+
+    // RS Line Value
+    table.cell(info_table, 0, 2, "RS Line", text_color=color.black, text_size=size.small)
+    table.cell(info_table, 1, 2, str.tostring(rs_line_smoothed, "#.####"), text_color=rs_color, text_size=size.small)
+
+    // Direction
+    table.cell(info_table, 0, 3, "Direction", text_color=color.black, text_size=size.small)
+    table.cell(info_table, 1, 3, rs_direction_up ? "▲ UP" : "▼ DOWN", text_color=rs_color, text_size=size.small)
+
+    // RS New High indicator
+    table.cell(info_table, 0, 4, "RS Status", text_color=color.black, text_size=size.small)
+    rs_status = rs_new_high_before_price ? "RSNHBP ⚠" : rs_at_new_high ? "New High ●" : "Normal"
+    rs_status_color = rs_new_high_before_price ? color.new(#64CD57, 0) : rs_at_new_high ? new_high_color : color.gray
+    table.cell(info_table, 1, 4, rs_status, text_color=rs_status_color, text_size=size.small)
+
+    // Benchmark
+    table.cell(info_table, 0, 5, "Benchmark", text_color=color.black, text_size=size.small)
+    table.cell(info_table, 1, 5, syminfo.ticker + "/" + benchmark_symbol, text_color=color.black, text_size=size.tiny)
+
+    // Performance
+    perf_color = symbol_roc > benchmark_roc ? color.new(#00FF00, 0) : color.new(#FF0000, 0)
+    table.cell(info_table, 0, 6, "Outperformance", text_color=color.black, text_size=size.small)
+    table.cell(info_table, 1, 6, str.tostring(rs_performance, "#.##") + "%", text_color=perf_color, text_size=size.small)
+
+// ============================================================================
+// LABEL FOR RS NEW HIGH BEFORE PRICE
+// ============================================================================
+
+// Add a label when RS makes new high before price (key breakout signal)
+if displayRSData and barstate.islast and rs_new_high_before_price
+    label.new(x=bar_index, y=rs_line_smoothed,
+              text="RS New High\nBefore Price\n(Breakout Signal)",
+              color=color.new(#64CD57, 0),
+              textcolor=color.new(#254D21, 0),
+              style=label.style_label_left,
+              size=size.small,
+              xloc=xloc.bar_index)
+
+// ============================================================================
+// ALERT CONDITIONS
+// ============================================================================
+
+// RS New High
+alertcondition(rs_at_new_high and not rs_at_new_high[1],
+               title="RS New High",
+               message="{{ticker}} RS Line reached new high")
+
+// RS New High Before Price (RSNHBP) - Critical breakout signal
+alertcondition(rs_new_high_before_price and not rs_new_high_before_price[1],
+               title="RS New High Before Price (RSNHBP)",
+               message="{{ticker}} BREAKOUT SIGNAL: RS at new high while price has NOT - potential breakout emerging!")
+
+// RS Rating alerts
+alertcondition(rs_rating >= 80 and rs_rating[1] < 80,
+               title="RS Rating Strong (80+)",
+               message="{{ticker}} RS Rating crossed above 80")
+
+alertcondition(rs_rating >= 90 and rs_rating[1] < 90,
+               title="RS Rating Elite (90+)",
+               message="{{ticker}} RS Rating crossed above 90 - Top 10%")
+
+// Direction change alerts
+alertcondition(rs_direction_up and not rs_direction_up[1],
+               title="RS Direction UP",
+               message="{{ticker}} RS Line turned UP")
+
+alertcondition(not rs_direction_up and rs_direction_up[1],
+               title="RS Direction DOWN",
+               message="{{ticker}} RS Line turned DOWN")

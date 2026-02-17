@@ -1,0 +1,161 @@
+//@version=6
+strategy("21/50 EMA Pullback — ATR Stop + 21EMA Exit (Auto-Alerts)",
+  overlay=true,
+  initial_capital=100000,
+  commission_type=strategy.commission.percent,
+  commission_value=0.02,                   // Bybit futures taker ≈ 0.055%
+  pyramiding=0,
+  calc_on_order_fills=true,
+  calc_on_every_tick=true)
+
+// ===== Inputs =====
+len21        = input.int(21,  "EMA Fast (Pullback)", minval=1)
+len50        = input.int(50,  "EMA Medium (Visual)", minval=1)
+len200       = input.int(200, "EMA Trend Filter",    minval=1)
+enableShorts = input.bool(true, "Enable Shorts")
+
+atrLen       = input.int(14, "ATR Length", minval=1)
+atrMultSL    = input.float(2.0, "ATR Stop Multiplier", step=0.1)
+
+useRiskSize  = input.bool(true, "Size by Risk % of Equity")
+riskPct      = input.float(0.5, "Risk % per Trade", step=0.1)
+
+// Filters
+grp_filter   = "Filters"
+use_adx      = input.bool(true, "Use ADX Filter", group=grp_filter)
+adx_len      = input.int(14, "ADX Length", group=grp_filter)
+adx_th       = input.int(20, "ADX Threshold", group=grp_filter)
+
+// ===== Core calcs =====
+ema21 = ta.ema(close, len21)
+ema50 = ta.ema(close, len50)
+ema200 = ta.ema(close, len200)
+atr   = ta.atr(atrLen)
+
+// ADX
+[_, _, adx] = ta.dmi(adx_len, 14)
+bool adx_ok = use_adx ? (adx > adx_th) : true
+
+// Trend Definition: Macro Trend (200 EMA)
+trendUp   = close > ema200
+trendDown = close < ema200
+
+// Trigger: Crossover + ADX Filter
+crossUp   = ta.crossover(close, ema21)
+crossDown = ta.crossunder(close, ema21)
+
+longTrigger  = trendUp and crossUp and adx_ok
+shortTrigger = trendDown and crossDown and adx_ok
+
+// ===== Position sizing (risk %) =====
+riskValue  = strategy.equity * (riskPct/100.0)
+slDistance = atrMultSL * atr
+// FIX: Include syminfo.pointvalue for Futures/Forex correct sizing
+// If pointvalue is NA (some crypto), fallback to 1
+float pv = syminfo.pointvalue
+if na(pv) or pv == 0
+    pv := 1.0
+    
+qtyByRisk  = (not na(slDistance) and slDistance > 0) ? (riskValue / (slDistance * pv)) : na
+
+orderQty() =>
+    useRiskSize and not na(qtyByRisk) and qtyByRisk > 0 ? qtyByRisk : 1
+
+// ===== Entries =====
+if longTrigger and strategy.position_size <= 0
+    strategy.entry("Long", strategy.long, qty=orderQty())
+if enableShorts and shortTrigger and strategy.position_size >= 0
+    strategy.entry("Short", strategy.short, qty=orderQty())
+
+// ===== ATR-based stop losses =====
+if strategy.position_size > 0
+    strategy.exit("L-Stop", from_entry="Long", stop=strategy.position_avg_price - atrMultSL*atr)
+if strategy.position_size < 0
+    strategy.exit("S-Stop", from_entry="Short", stop=strategy.position_avg_price + atrMultSL*atr)
+
+// ===== EMA trailing exit =====
+exitLong  = strategy.position_size > 0 and close < ema21
+exitShort = strategy.position_size < 0 and close > ema21
+if exitLong
+    strategy.close("Long")
+if exitShort
+    strategy.close("Short")
+
+// ===== Visuals =====
+plot(ema21, "EMA 21", color=color.new(color.teal, 0), linewidth=2)
+plot(ema50, "EMA 50", color=color.new(color.orange, 0), linewidth=1)
+plot(ema200, "EMA 200", color=color.new(color.white, 0), linewidth=2)
+
+// DEBUG VISUALS
+// 1. Paint Background GREEN if Trend is UP (Price > 200)
+// 2. Paint Background RED if Trend is DOWN (Price < 200)
+bgcolor(trendUp ? color.new(color.green, 90) : na, title="Trend Up Zone")
+bgcolor(trendDown ? color.new(color.red, 90) : na, title="Trend Down Zone")
+
+// 3. Plot Signals
+plotshape(longTrigger,  title="Long Entry",  style=shape.triangleup,   location=location.belowbar, size=size.small, color=color.green,   text="ENTRY")
+plotshape(shortTrigger, title="Short Entry", style=shape.triangledown, location=location.abovebar, size=size.small, color=color.red, text="ENTRY")
+
+// ===== Human-readable alerts (optional) =====
+alertcondition(longTrigger,  title="Long Entry",  message="Long: 21 EMA reclaim in 200 EMA uptrend")
+alertcondition(exitLong,     title="Long Exit",   message="Long exit: Close below 21 EMA")
+alertcondition(shortTrigger, title="Short Entry", message="Short: 21 EMA reject in 200 EMA downtrend")
+alertcondition(exitShort,    title="Short Exit",  message="Short exit: Close above 21 EMA")
+
+// ===== Automated Webhook Alerts to Cloudflare =====
+tvToken = "k9P$Xz83!vW@b12N#rTe"   // must match WEBHOOK_SECRET in Worker
+acctKey = "FTMO"
+
+// Risk sent as USD-equivalent; EA converts to lots
+_rv     = strategy.equity * (riskPct/100.0)
+_slDist = atrMultSL * atr
+qtyUSD  = (not na(_slDist) and _slDist > 0) ? math.round(_rv / _slDist) : 0
+
+mkMsg(evt, side, slPrice) =>
+    // build JSON string safely over multiple lines
+    s = '{"token":"' + tvToken + '",'
+    s += '"account":"' + acctKey + '",'
+    s += '"event":"' + evt + '",'
+    s += '"symbol":"' + syminfo.ticker + '",'
+    s += '"side":"' + side + '",'
+    s += '"qty_usd":' + str.tostring(qtyUSD) + ','
+    s += '"sl":' + str.tostring(slPrice, "#.####") + ','
+    s += '"price":' + str.tostring(close, "#.####") + ','
+    s += '"atr":' + str.tostring(atr, "#.####") + ','
+    s += '"magic":123456,'
+    s += '"tag":"21-50-ATR",'
+    s += '"oid":"' + str.tostring(time) + '-' + evt + '-' + side + '",'
+    s += '"ts":' + str.tostring(time) + '}'
+    s
+
+
+// Triggers (one alert per bar close)
+newLong    = longTrigger  and strategy.position_size <= 0
+newShort   = shortTrigger and strategy.position_size >= 0
+closeLong  = exitLong
+closeShort = exitShort
+
+// Use current close for pre-entry SL reference
+// Ensure SL values are properly formatted with correct decimal places
+if newLong
+    slPrice = math.round((close - (atrMultSL*atr)) * 10000) / 10000  // SL below price for BUY
+    alert(mkMsg("entry","BUY", slPrice),  alert.freq_once_per_bar_close)
+if newShort
+    slPrice = math.round((close + (atrMultSL*atr)) * 10000) / 10000  // SL above price for SELL
+    alert(mkMsg("entry","SELL", slPrice),  alert.freq_once_per_bar_close)
+
+// Exits just flatten; SL not needed
+if closeLong
+    alert(mkMsg("exit","SELL", 0.0), alert.freq_once_per_bar_close)
+if closeShort
+    alert(mkMsg("exit","BUY", 0.0), alert.freq_once_per_bar_close)
+
+// DEBUG: Add visual confirmation of exit signals
+plotshape(closeLong, title="Long Exit Signal", style=shape.xcross, location=location.abovebar, size=size.small, color=color.red, text="EXIT L")
+plotshape(closeShort, title="Short Exit Signal", style=shape.xcross, location=location.belowbar, size=size.small, color=color.red, text="EXIT S")
+
+// DEBUG: Show when conditions are met
+hasShortPosition = strategy.position_size < 0
+priceAboveEMA = close > ema21
+plotshape(hasShortPosition, title="Has Short Position", style=shape.circle, location=location.bottom, size=size.tiny, color=color.yellow, text="SHORT")
+plotshape(priceAboveEMA and hasShortPosition, title="Should Exit Short", style=shape.square, location=location.bottom, size=size.small, color=color.orange, text="SHOULD EXIT")

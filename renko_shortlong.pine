@@ -1,0 +1,145 @@
+//@version=6
+strategy("Renko Short/Long Strategy", overlay=true, default_qty_type=strategy.percent_of_equity, default_qty_value=100)
+
+// ============================================================================
+// INPUTS
+// ============================================================================
+consecutiveBricks = input.int(2, "Consecutive Bricks for Entry", minval=1, maxval=5, tooltip="Number of consecutive same-color bricks needed to trigger entry")
+useReversal = input.bool(true, "Trade Reversals", tooltip="Enter on trend reversals (color change)")
+useContinuation = input.bool(true, "Trade Continuations", tooltip="Enter on trend continuations (consecutive same-color bricks)")
+useStopLoss = input.bool(true, "Use Stop Loss")
+stopLossBricks = input.int(2, "Stop Loss (Bricks)", minval=1, maxval=10, tooltip="Number of bricks for stop loss distance")
+useTakeProfit = input.bool(true, "Use Take Profit")
+takeProfitBricks = input.int(4, "Take Profit (Bricks)", minval=1, maxval=20, tooltip="Number of bricks for take profit distance")
+
+// ============================================================================
+// RENKO DETECTION
+// ============================================================================
+// Detect brick color
+isBullishBrick = close > open
+isBearishBrick = close < open
+
+// Brick size (approximate)
+brickSize = math.abs(close - open)
+
+// Track consecutive bricks
+var int consecutiveBullish = 0
+var int consecutiveBearish = 0
+
+if isBullishBrick
+    consecutiveBullish += 1
+    consecutiveBearish := 0
+else if isBearishBrick
+    consecutiveBearish += 1
+    consecutiveBullish := 0
+
+// Previous brick direction
+wasBullish = close[1] > open[1]
+wasBearish = close[1] < open[1]
+
+// ============================================================================
+// ENTRY CONDITIONS
+// ============================================================================
+// Reversal signals
+reversalLong = useReversal and isBullishBrick and wasBearish
+reversalShort = useReversal and isBearishBrick and wasBullish
+
+// Continuation signals
+continuationLong = useContinuation and consecutiveBullish == consecutiveBricks and consecutiveBullish > 1
+continuationShort = useContinuation and consecutiveBearish == consecutiveBricks and consecutiveBearish > 1
+
+// Combined entry signals
+longSignal = reversalLong or continuationLong
+shortSignal = reversalShort or continuationShort
+
+// ============================================================================
+// POSITION MANAGEMENT
+// ============================================================================
+// Calculate stop loss and take profit levels
+longStopLoss = close - (brickSize * stopLossBricks)
+longTakeProfit = close + (brickSize * takeProfitBricks)
+shortStopLoss = close + (brickSize * stopLossBricks)
+shortTakeProfit = close - (brickSize * takeProfitBricks)
+
+// Entry logic
+if longSignal and strategy.position_size <= 0
+    if useStopLoss and useTakeProfit
+        strategy.entry("Long", strategy.long)
+        strategy.exit("Long Exit", "Long", stop=longStopLoss, limit=longTakeProfit)
+    else if useStopLoss
+        strategy.entry("Long", strategy.long)
+        strategy.exit("Long Exit", "Long", stop=longStopLoss)
+    else if useTakeProfit
+        strategy.entry("Long", strategy.long)
+        strategy.exit("Long Exit", "Long", limit=longTakeProfit)
+    else
+        strategy.entry("Long", strategy.long)
+
+if shortSignal and strategy.position_size >= 0
+    if useStopLoss and useTakeProfit
+        strategy.entry("Short", strategy.short)
+        strategy.exit("Short Exit", "Short", stop=shortStopLoss, limit=shortTakeProfit)
+    else if useStopLoss
+        strategy.entry("Short", strategy.short)
+        strategy.exit("Short Exit", "Short", stop=shortStopLoss)
+    else if useTakeProfit
+        strategy.entry("Short", strategy.short)
+        strategy.exit("Short Exit", "Short", limit=shortTakeProfit)
+    else
+        strategy.entry("Short", strategy.short)
+
+// Exit on opposite signal
+if shortSignal and strategy.position_size > 0
+    strategy.close("Long")
+
+if longSignal and strategy.position_size < 0
+    strategy.close("Short")
+
+// ============================================================================
+// VISUAL INDICATORS
+// ============================================================================
+// Plot entry signals
+plotshape(longSignal, title="Long Signal", location=location.belowbar, color=color.new(color.green, 0), style=shape.labelup, text="Long", textcolor=color.white, size=size.small)
+plotshape(shortSignal, title="Short Signal", location=location.abovebar, color=color.new(color.red, 0), style=shape.labeldown, text="Short", textcolor=color.white, size=size.small)
+
+// Plot stop loss and take profit levels for current position
+var line slLine = na
+var line tpLine = na
+var label slLabel = na
+var label tpLabel = na
+
+if strategy.position_size != 0
+    // Remove old lines and labels
+    if not na(slLine)
+        line.delete(slLine)
+    if not na(tpLine)
+        line.delete(tpLine)
+    if not na(slLabel)
+        label.delete(slLabel)
+    if not na(tpLabel)
+        label.delete(tpLabel)
+
+    if strategy.position_size > 0 and useStopLoss
+        slLine := line.new(bar_index[1], longStopLoss, bar_index, longStopLoss, color=color.new(color.red, 0), width=2, style=line.style_dashed)
+        slLabel := label.new(bar_index, longStopLoss, "SL", color=color.new(color.red, 80), style=label.style_label_up, textcolor=color.red, size=size.tiny)
+
+    if strategy.position_size > 0 and useTakeProfit
+        tpLine := line.new(bar_index[1], longTakeProfit, bar_index, longTakeProfit, color=color.new(color.green, 0), width=2, style=line.style_dashed)
+        tpLabel := label.new(bar_index, longTakeProfit, "TP", color=color.new(color.green, 80), style=label.style_label_down, textcolor=color.green, size=size.tiny)
+
+    if strategy.position_size < 0 and useStopLoss
+        slLine := line.new(bar_index[1], shortStopLoss, bar_index, shortStopLoss, color=color.new(color.red, 0), width=2, style=line.style_dashed)
+        slLabel := label.new(bar_index, shortStopLoss, "SL", color=color.new(color.red, 80), style=label.style_label_down, textcolor=color.red, size=size.tiny)
+
+    if strategy.position_size < 0 and useTakeProfit
+        tpLine := line.new(bar_index[1], shortTakeProfit, bar_index, shortTakeProfit, color=color.new(color.green, 0), width=2, style=line.style_dashed)
+        tpLabel := label.new(bar_index, shortTakeProfit, "TP", color=color.new(color.green, 80), style=label.style_label_up, textcolor=color.green, size=size.tiny)
+
+// Color bars based on position
+barcolor(strategy.position_size > 0 ? color.new(color.green, 70) : strategy.position_size < 0 ? color.new(color.red, 70) : na)
+
+// ============================================================================
+// ALERTS
+// ============================================================================
+alertcondition(longSignal, title="Long Entry", message="Renko Long Entry Signal")
+alertcondition(shortSignal, title="Short Entry", message="Renko Short Entry Signal")

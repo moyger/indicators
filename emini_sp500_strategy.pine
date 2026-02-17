@@ -1,0 +1,115 @@
+//@version=5
+strategy("Emini SP500 Strategy [Port]", overlay=true, initial_capital=50000, default_qty_type=strategy.cash, default_qty_value=50000, currency=currency.USD, commission_type=strategy.commission.cash_per_contract, commission_value=1.20)
+
+// =============================================================================
+// INPUTS
+// =============================================================================
+grp_ind = "Indicators"
+ema_fast_len = input.int(9, "Fast EMA Length", group=grp_ind)
+ema_slow_len = input.int(21, "Slow EMA Length", group=grp_ind)
+macd_fast    = input.int(12, "MACD Fast", group=grp_ind)
+macd_slow    = input.int(26, "MACD Slow", group=grp_ind)
+macd_sig     = input.int(9, "MACD Signal", group=grp_ind)
+rsi_period   = input.int(14, "RSI Period", group=grp_ind)
+st_period    = input.int(14, "SuperTrend Period", group=grp_ind)
+st_factor    = input.float(3.0, "SuperTrend Factor", group=grp_ind) // Standard default
+atr_period   = input.int(14, "ATR Period", group=grp_ind)
+
+grp_exit = "Exit Conditions"
+use_bb_exit = input.bool(false, "Exit on BB Upper Break?", group=grp_exit, tooltip="Usually cuts winners too early")
+bb_len      = input.int(14, "Bollinger Band Length", group=grp_exit)
+bb_mult     = input.float(2.0, "Bollinger Band StdDev", group=grp_exit)
+use_rsi_exit = input.bool(false, "Exit on RSI Overbought?", group=grp_exit)
+rsi_fast_len = input.int(7, "Fast RSI Period (Exit)", group=grp_exit)
+rsi_ob       = input.int(70, "Fast RSI Overbought", group=grp_exit)
+use_trend_exit = input.bool(true, "Exit on Trend Reversal?", group=grp_exit)
+
+grp_risk = "Risk Management"
+target_atr_mult = input.float(0.0, "Fixed Target (ATR Multiplier, 0=None)", group=grp_risk)
+atr_sl_mult     = input.float(2.0, "Initial Stop Loss (ATR Multiplier)", group=grp_risk)
+be_trigger      = input.float(1.5, "Breakeven Trigger (ATR Multiplier)", group=grp_risk)
+
+// =============================================================================
+// CALCULATIONS
+// =============================================================================
+// EMAs
+ema_fast = ta.ema(close, ema_fast_len)
+ema_slow = ta.ema(close, ema_slow_len)
+
+// MACD
+[macd_line, macd_signal, macd_hist] = ta.macd(close, macd_fast, macd_slow, macd_sig)
+
+// RSI
+rsi_val = ta.rsi(close, rsi_period)
+
+// SuperTrend
+[st_val, st_dir] = ta.supertrend(st_factor, st_period) 
+// st_dir: 1 is Down (Bearish), -1 is Up (Bullish)
+
+// ATR
+atr_val = ta.atr(atr_period)
+
+// Exit Indicators
+// Bollinger Bands
+[bb_mid, bb_upper, bb_lower] = ta.bb(close, bb_len, bb_mult)
+// Fast RSI
+rsi_fast = ta.rsi(close, rsi_fast_len)
+
+// =============================================================================
+// STRATEGY LOGIC
+// =============================================================================
+
+// 1. Trend Conditions (Entry)
+// C# Logic: emaShort > emaLong && macd.Diff > 0 && rsi > 50 && superTrend > Close
+// NOTE: C# code said "superTrend > Close". In standard definition, that means Price is BELOW SuperTrend line (Bearish).
+// However, variables says "isBullishTrend". 
+// To assume "Trend Following", we likely want SuperTrend to be Bullish (Price > SuperTrend).
+// Implementation: We will use st_dir == -1 (Bullish) AND close > st_val (Confirmed).
+bool is_bullish_trend = (ema_fast > ema_slow) and (macd_hist > 0) and (rsi_val > 50) and (close > st_val)
+
+// 2. Exit Conditions
+// C# Logic: Close > BB.Upper || RSI(7) > 70
+// Only use if enabled
+bool is_bearish_reversal = (use_bb_exit and close > bb_upper) or (use_rsi_exit and rsi_fast > rsi_ob)
+
+// C# Logic: emaShort < emaLong && macd.Diff < 0
+bool is_trend_shift_negative = (ema_fast < ema_slow) and (macd_hist < 0)
+
+// =============================================================================
+// EXECUTION
+// =============================================================================
+var float entry_price = 0.0
+var float sl_price    = 0.0
+
+// ENTRY
+if is_bullish_trend and strategy.position_size == 0
+    strategy.entry("Long", strategy.long, comment="Bullish Trend")
+    entry_price := close
+    sl_price    := close - (atr_val * atr_sl_mult)
+    
+    // Calculate Target if enabled
+    float target_price = target_atr_mult > 0 ? (close + (atr_val * target_atr_mult)) : na
+    strategy.exit("Exit", "Long", limit=target_price, stop=sl_price, comment_loss="Initial SL", comment_profit="Target")
+
+// RISK MANAGEMENT (Trailing / Breakeven)
+if strategy.position_size > 0
+    // C# Logic: if Close > Entry + (ATR * 1.5) -> Move SL to Breakeven
+    if close > (entry_price + (atr_val * be_trigger))
+        if sl_price < entry_price // Only move up if not already there
+            sl_price := entry_price
+            strategy.exit("Exit", "Long", stop=sl_price, comment_loss="Breakeven", comment_profit="Target")
+
+// EXIT (Signal)
+if strategy.position_size > 0 
+    if is_bearish_reversal
+        strategy.close("Long", comment="Reversal Exit")
+    if use_trend_exit and is_trend_shift_negative
+        strategy.close("Long", comment="Trend Exit")
+
+// =============================================================================
+// PLOTTING
+// =============================================================================
+plot(ema_fast, "EMA Fast", color=color.yellow)
+plot(ema_slow, "EMA Slow", color=color.blue)
+plot(st_val, "SuperTrend", color = st_dir == -1 ? color.green : color.red)
+plot(bb_upper, "BB Upper", color=color.gray)

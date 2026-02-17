@@ -1,0 +1,305 @@
+// @version=6
+indicator("NQ Ultimate AI Scalper [Antigravity]", shorttitle="NQ Scalper AI", overlay=true, max_labels_count=500, max_lines_count=500)
+
+// =============================================================================
+// 1. INPUTS & GROUPS
+// =============================================================================
+
+// Group: Arrows (Exhaustion)
+grp_arrows = "Exhaustion Arrows"
+showExhaustion   = input.bool(true, "Show Exhaustion Arrows", group=grp_arrows)
+rsiOversold      = input.int(35, "RSI Oversold", minval=1, maxval=49, group=grp_arrows)
+rsiOverbought    = input.int(65, "RSI Overbought", minval=51, maxval=99, group=grp_arrows)
+atrMultExhaust   = input.float(0.6, "EMA Anchor Extension (ATR Mult)", step=0.1, group=grp_arrows)
+useRsiSlope      = input.bool(true, "Require RSI Slope Confirmation", group=grp_arrows)
+exhaustionSize   = input.string(size.small, "Arrow Size", options=[size.small, size.normal], group=grp_arrows)
+
+// Group: Climax (Strong Exhaustion)
+grp_climax = "Climax Arrows"
+showClimax       = input.bool(true, "Show Climax Arrows", group=grp_climax)
+rsiClimaxHigh    = input.int(78, "RSI Climax High", group=grp_climax)
+rsiClimaxLow     = input.int(22, "RSI Climax Low", group=grp_climax)
+rocClimaxThresh  = input.float(0.2, "ROC % Threshold", step=0.05, group=grp_climax)
+atrMultClimax    = input.float(1.2, "Range Extension (ATR Mult)", step=0.1, group=grp_climax)
+useVolSpike      = input.bool(false, "Require Volume Spike", group=grp_climax)
+volSpikeMult     = input.float(1.5, "Volume Spike Mult (vs SMA 50)", step=0.1, group=grp_climax)
+
+// Group: Momentum Blocks
+grp_blocks = "Momentum Blocks"
+showBlocks       = input.bool(true, "Show Momentum Blocks", group=grp_blocks)
+blockPlacement   = input.string("Bull below / Bear above", "Block Placement", options=["Bull below / Bear above", "All above", "All below"], group=grp_blocks)
+blockPlotMode    = input.string("On Change", "Block Plot Mode", options=["Continuous", "On Change"], group=grp_blocks, tooltip="Continuous: Plot every bar\nOn Change: Plot only when state flips")
+useVwapTrend     = input.bool(true, "Blocks Require VWAP Trend", group=grp_blocks)
+blocksObeySession= input.bool(true, "Blocks Obey Session Filter", group=grp_blocks)
+
+// Group: Filters (Global & Specific)
+grp_filters = "Filters"
+// Volatility / Chop
+useAtrFloor      = input.bool(false, "Use ATR Floor Filter", group=grp_filters, tooltip="Avoid low volatility chop")
+atrFloorMult     = input.float(0.8, "ATR Floor Mult (vs SMA 100)", step=0.1, group=grp_filters)
+useVwapProx      = input.bool(false, "Use VWAP Proximity (Exhaustion)", group=grp_filters, tooltip="Signals only valid near VWAP")
+vwapProxAtr      = input.float(1.2, "VWAP Proximity (ATR Mult)", step=0.1, group=grp_filters)
+// ADX
+useAdxFilter     = input.bool(false, "Use ADX Trend Filter", group=grp_filters)
+adxLen           = input.int(14, "ADX Length", group=grp_filters)
+adxMin           = input.int(15, "ADX Min (Trend)", group=grp_filters)
+adxMaxExhaust    = input.int(28, "ADX Max for Exhaustion", group=grp_filters, tooltip="Avoid fading strong trends if ADX is too high")
+
+// Group: Session
+grp_session = "Sessions"
+useSessionFilter = input.bool(false, "Use Session Filter", group=grp_session)
+sessionMode      = input.string("RTH+PowerHour", "Session Mode", options=["Off", "RTH", "PowerHour", "RTH+PowerHour"], group=grp_session)
+sess_RTH         = input.session("0930-1600:1234567", "Session: RTH (NY)", group=grp_session) // default includes weekdays
+sess_Power       = input.session("0930-1130:1234567", "Session: Power Hour", group=grp_session) // default includes weekdays
+
+// Group: Source Parameters
+grp_params = "Indicator Parameters"
+emaFastLen       = input.int(9, "EMA Fast", group=grp_params)
+emaSlowLen       = input.int(21, "EMA Slow", group=grp_params)
+emaAnchorLen     = input.int(20, "EMA Anchor", group=grp_params)
+rsiLen           = input.int(14, "RSI Length", group=grp_params)
+atrLen           = input.int(14, "ATR Length", group=grp_params)
+rocLen           = input.int(5, "ROC Length", group=grp_params)
+macdFast         = input.int(12, "MACD Fast", group=grp_params)
+macdSlow         = input.int(26, "MACD Slow", group=grp_params)
+macdSig          = input.int(9, "MACD Signal", group=grp_params)
+
+// Group: Debug
+grp_debug = "Debug"
+debugMode        = input.bool(false, "Enable Debug Mode", group=grp_debug)
+
+// =============================================================================
+// 2. INDICATOR CALCULATIONS
+// =============================================================================
+
+// Definitions
+emaFast   = ta.ema(close, emaFastLen)
+emaSlow   = ta.ema(close, emaSlowLen)
+emaAnchor = ta.ema(close, emaAnchorLen)
+
+rsiVal    = ta.rsi(close, rsiLen)
+atrVal    = ta.atr(atrLen)
+atrSma100 = ta.sma(atrVal, 100)
+
+rocVal    = ta.roc(close, rocLen) // percent change
+rangeVal  = high - low
+
+[macdLine, macdSignal, macdHist] = ta.macd(close, macdFast, macdSlow, macdSig)
+
+// VWAP (Session)
+// Built-in ta.vwap resets at start of session automatically based on exchange settings
+vwapVal   = ta.vwap(close) 
+
+// ADX
+[diPlus, diMinus, adxVal] = ta.dmi(adxLen, adxLen) // classic DMI/ADX
+
+// Volume SMA
+volSma50  = ta.sma(volume, 50)
+
+// =============================================================================
+// 3. FILTERS LOGIC
+// =============================================================================
+
+// A) Session Filter
+isRTH = not na(time(timeframe.period, sess_RTH, "America/New_York"))
+isPower = not na(time(timeframe.period, sess_Power, "America/New_York"))
+
+bool inSession = true
+if useSessionFilter and sessionMode != "Off"
+    if sessionMode == "RTH"
+        inSession := isRTH
+    else if sessionMode == "PowerHour"
+        inSession := isPower
+    else if sessionMode == "RTH+PowerHour"
+        inSession := isRTH // If RTH covers PowerHour, essentially strictly inside RTH, 
+        // but prompt implies logic. Usually PowerHour is subset of RTH.
+        // If user wants EITHER, use OR. PROMPT: "RTH+PowerHour".
+        // Assuming user means "Active during either defined session", or essentially "RTH" as base.
+        // Let's assume standard union:
+        inSession := isRTH or isPower
+
+// B) ATR Floor
+bool passAtrFloor = true
+if useAtrFloor
+    passAtrFloor := atrVal >= (atrSma100 * atrFloorMult)
+
+// C) VWAP Proximity (for Exhaustion mainly)
+bool passVwapProx = true
+if useVwapProx
+    // Signal valid if distance to VWAP is small enough (mean reversion candidate or safe entry)
+    passVwapProx := math.abs(close - vwapVal) <= (vwapProxAtr * atrVal)
+
+// D) ADX Filters
+// (Applied locally in signal logic)
+
+// Global "Can Trade" Flag based on common filters (Session + ATR Floor)
+// Individual signals will check their specific extras (ADX, VWAP Prox)
+bool globalFilter = inSession and passAtrFloor and barstate.isconfirmed
+
+// =============================================================================
+// 4. SIGNAL LOGIC
+// =============================================================================
+
+// --- A) Exhaustion Arrows ---
+// Green (Bullish)
+bool bullExhaust = false
+if globalFilter
+    // Base conditions
+    bool condRsi     = rsiVal < rsiOversold
+    bool condCandle  = close > open
+    bool condExt     = math.abs(close - emaAnchor) > (atrMultExhaust * atrVal)
+    bool condSlope   = useRsiSlope ? (rsiVal > rsiVal[1]) : true
+    
+    // Additional Filters
+    bool condAdx     = useAdxFilter ? (adxVal <= adxMaxExhaust) : true
+    // passVwapProx already calculated
+    
+    if condRsi and condCandle and condExt and condSlope and condAdx and passVwapProx
+        bullExhaust := true
+
+// Red (Bearish)
+bool bearExhaust = false
+if globalFilter
+    bool condRsi     = rsiVal > rsiOverbought
+    bool condCandle  = close < open
+    bool condExt     = math.abs(close - emaAnchor) > (atrMultExhaust * atrVal)
+    bool condSlope   = useRsiSlope ? (rsiVal < rsiVal[1]) : true
+    
+    bool condAdx     = useAdxFilter ? (adxVal <= adxMaxExhaust) : true
+    
+    if condRsi and condCandle and condExt and condSlope and condAdx and passVwapProx
+        bearExhaust := true
+
+// --- B) Climax Arrows ---
+// Purple Up (Bullish Climax - "Don't Chase" / Reversal watch)
+bool bullClimax = false
+if globalFilter
+    bool condRsi     = rsiVal < rsiClimaxLow
+    bool condRoc     = rocVal < -rocClimaxThresh
+    bool condRange   = rangeVal > (atrMultClimax * atrVal)
+    bool condVol     = useVolSpike ? (volume > volSma50 * volSpikeMult) : true
+    
+    if condRsi and condRoc and condRange and condVol
+        bullClimax := true
+
+// Purple Down (Bearish Climax)
+bool bearClimax = false
+if globalFilter
+    bool condRsi     = rsiVal > rsiClimaxHigh
+    bool condRoc     = rocVal > rocClimaxThresh
+    bool condRange   = rangeVal > (atrMultClimax * atrVal)
+    bool condVol     = useVolSpike ? (volume > volSma50 * volSpikeMult) : true
+    
+    if condRsi and condRoc and condRange and condVol
+        bearClimax := true
+
+// --- C) Momentum Blocks ---
+// Blue (Bullish State)
+bool bullBlock = false
+bool bearBlock = false
+
+// Blocks might obey session or not
+bool blockFilter = blocksObeySession ? globalFilter : (passAtrFloor and barstate.isconfirmed)
+
+if blockFilter
+    bool condEma  = emaFast > emaSlow
+    bool condMacd = macdHist > 0
+    bool condVwap = useVwapTrend ? (close > vwapVal) : true
+    bool condAdx  = useAdxFilter ? (adxVal >= adxMin) : true
+    
+    if condEma and condMacd and condVwap and condAdx
+        bullBlock := true
+
+// Orange (Bearish State)
+if blockFilter
+    bool condEma  = emaFast < emaSlow
+    bool condMacd = macdHist < 0
+    bool condVwap = useVwapTrend ? (close < vwapVal) : true
+    bool condAdx  = useAdxFilter ? (adxVal >= adxMin) : true
+    
+    if condEma and condMacd and condVwap and condAdx
+        bearBlock := true
+
+// Apply Plot Mode (Continuous vs On Change)
+bool bullBlockPlot = bullBlock
+bool bearBlockPlot = bearBlock
+
+if blockPlotMode == "On Change"
+    bullBlockPlot := bullBlock and not bullBlock[1]
+    bearBlockPlot := bearBlock and not bearBlock[1]
+
+// =============================================================================
+// 5. VISUALIZATION
+// =============================================================================
+
+// Exhaustion & Climax (Conditions for size selection)
+bool isSmall  = exhaustionSize == size.small
+bool isNormal = exhaustionSize == size.normal
+// If adding more sizes, add flags here. (Input limited to small/normal)
+
+// --- Small Arrows ---
+plotshape(isSmall and showExhaustion and bullExhaust, title="Bullish Exhaustion (S)", style=shape.arrowup, location=location.belowbar, color=color.green, size=size.small)
+plotshape(isSmall and showExhaustion and bearExhaust, title="Bearish Exhaustion (S)", style=shape.arrowdown, location=location.abovebar, color=color.red, size=size.small)
+plotshape(isSmall and showClimax and bullClimax, title="Bullish Climax (S)", style=shape.arrowup, location=location.belowbar, color=color.fuchsia, size=size.small, text="CLIMAX", textcolor=color.fuchsia)
+plotshape(isSmall and showClimax and bearClimax, title="Bearish Climax (S)", style=shape.arrowdown, location=location.abovebar, color=color.fuchsia, size=size.small, text="CLIMAX", textcolor=color.fuchsia)
+
+// --- Normal Arrows ---
+plotshape(isNormal and showExhaustion and bullExhaust, title="Bullish Exhaustion (N)", style=shape.arrowup, location=location.belowbar, color=color.green, size=size.normal)
+plotshape(isNormal and showExhaustion and bearExhaust, title="Bearish Exhaustion (N)", style=shape.arrowdown, location=location.abovebar, color=color.red, size=size.normal)
+plotshape(isNormal and showClimax and bullClimax, title="Bullish Climax (N)", style=shape.arrowup, location=location.belowbar, color=color.fuchsia, size=size.normal, text="CLIMAX", textcolor=color.fuchsia)
+plotshape(isNormal and showClimax and bearClimax, title="Bearish Climax (N)", style=shape.arrowdown, location=location.abovebar, color=color.fuchsia, size=size.normal, text="CLIMAX", textcolor=color.fuchsia)
+
+// Momentum Blocks
+// Logic for placement
+// "Bull below / Bear above", "All above", "All below"
+locBull = location.bottom
+locBear = location.top // default logical mapping for blocks usually absolute or relative? 
+// shape.square is good. location.absolute is best for fixing a row, but bar-relative blocks usually mean small markers near bar.
+// Specification says "Blue/Orange momentum blocks". "Plot small blue square".
+// Let's use location.belowbar/abovebar but slightly offset or stick to user preference.
+// Note: multiple shapes on same bar might overlap.
+
+// Helper for location
+getLoc(isBull) =>
+    if blockPlacement == "All above"
+        location.abovebar
+    else if blockPlacement == "All below"
+        location.belowbar
+    else 
+        // Bull below / Bear above
+        isBull ? location.belowbar : location.abovebar
+
+plotshape(showBlocks and bullBlockPlot, title="Bull Momentum", style=shape.square, location=getLoc(true), color=color.blue, size=size.tiny)
+plotshape(showBlocks and bearBlockPlot, title="Bear Momentum", style=shape.square, location=getLoc(false), color=color.orange, size=size.tiny)
+
+// =============================================================================
+// 6. DEBUG MODE
+// =============================================================================
+
+plot(debugMode ? emaFast : na, "EMA Fast", color=color.yellow)
+plot(debugMode ? emaSlow : na, "EMA Slow", color=color.orange)
+plot(debugMode ? emaAnchor : na, "EMA Anchor", color=color.white, linewidth=2)
+plot(debugMode ? vwapVal : na, "VWAP", color=color.purple)
+
+if debugMode and barstate.islast
+    string txt = "Debug Info (Last Bar)\n" + 
+                 "RSI: " + str.tostring(rsiVal, "#.##") + "\n" +
+                 "ROC: " + str.tostring(rocVal, "#.##") + "%\n" +
+                 "ATR: " + str.tostring(atrVal, "#.##") + "\n" +
+                 "ADX: " + str.tostring(adxVal, "#.##") + "\n" +
+                 "In Session: " + str.tostring(inSession) + "\n" +
+                 "Pass ATR Floor: " + str.tostring(passAtrFloor) + "\n" +
+                 "Pass VWAP Prox: " + str.tostring(passVwapProx)
+    
+    label.new(bar_index, high, txt, color=color.gray, textcolor=color.white, style=label.style_label_left)
+
+// =============================================================================
+// 7. ALERTS
+// =============================================================================
+
+alertcondition(bullExhaust, "Bullish Exhaustion", "Bullish Exhaustion | {{ticker}} | {{interval}} | Price: {{close}}")
+alertcondition(bearExhaust, "Bearish Exhaustion", "Bearish Exhaustion | {{ticker}} | {{interval}} | Price: {{close}}")
+alertcondition(bullClimax, "Bullish Climax", "Bullish Climax | {{ticker}} | {{interval}} | Price: {{close}}")
+alertcondition(bearClimax, "Bearish Climax", "Bearish Climax | {{ticker}} | {{interval}} | Price: {{close}}")
+alertcondition(bullBlock, "Bullish Momentum", "Bullish Momentum | {{ticker}} | {{interval}} | Price: {{close}}")
+alertcondition(bearBlock, "Bearish Momentum", "Bearish Momentum | {{ticker}} | {{interval}} | Price: {{close}}")

@@ -1,0 +1,158 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © Edgerunner Trading System
+
+//@version=6
+indicator("Relative Strength Line", shorttitle="RS Line", overlay=false, format=format.price, precision=4)
+
+// Input parameters
+benchmark_symbol = input.symbol("SPY", "Benchmark Symbol", group="Calculation Settings")
+lookback_period = input.int(63, "Lookback Period (Days)", minval=20, maxval=252, tooltip="Number of days for RS calculation. 63 = Quarter, 126 = Half Year, 252 = Full Year", group="Calculation Settings")
+smoothing_length = input.int(10, "Smoothing Length", minval=1, maxval=50, tooltip="SMA smoothing for the RS line", group="Calculation Settings")
+percentile_length = input.int(252, "Percentile Lookback (Days)", minval=100, maxval=504, tooltip="Period for calculating percentile rank (0-100 score)", group="Calculation Settings")
+
+// Display settings
+show_rs_line = input.bool(true, "Show RS Line", group="Display Settings")
+direction_based_color = input.bool(true, "Direction-Based Coloring (Blue=Up, Pink=Down)", group="Display Settings")
+show_rs_new_high_dots = input.bool(true, "Show RS New Highs Before Price (Pink Dots)", group="Display Settings")
+show_rs_rating = input.bool(true, "Show RS Rating (1-99)", group="Display Settings")
+show_table = input.bool(true, "Show Info Table", group="Display Settings")
+
+// Threshold settings
+strong_threshold = input.float(80, "Strong RS Threshold", minval=50, maxval=100, group="Alert Settings")
+weak_threshold = input.float(20, "Weak RS Threshold", minval=0, maxval=50, group="Alert Settings")
+
+// Get benchmark data
+benchmark_close = request.security(benchmark_symbol, timeframe.period, close)
+
+// Calculate Rate of Change (ROC) for both symbol and benchmark
+symbol_roc = (close - close[lookback_period]) / close[lookback_period] * 100
+benchmark_roc = (benchmark_close - benchmark_close[lookback_period]) / benchmark_close[lookback_period] * 100
+
+// Calculate Relative Strength (difference in performance)
+rs_raw = symbol_roc - benchmark_roc
+
+// Smooth the RS line
+rs_line = ta.sma(rs_raw, smoothing_length)
+
+// ============================================================================
+// TRADERLION RS LINE CALCULATION
+// ============================================================================
+
+// Calculate the RS Line (Stock Price / Benchmark Price)
+rs_line_value = close / benchmark_close
+
+// Smooth the RS line
+rs_line_smoothed = ta.sma(rs_line_value, smoothing_length)
+
+// ============================================================================
+// RS RATING (1-99 like IBD/TraderLion)
+// ============================================================================
+// Calculate RS Rating based on percentile rank (convert 0-100 to 1-99)
+rs_rating = math.round(ta.percentrank(rs_raw, percentile_length))
+rs_rating := rs_rating == 0 ? 1 : rs_rating  // Ensure minimum is 1, not 0
+
+// ============================================================================
+// DIRECTION-BASED COLOR
+// ============================================================================
+// Blue when RS is going up, Pink when going down
+rs_direction_up = rs_line_smoothed > rs_line_smoothed[1]
+rs_color = direction_based_color ?
+           (rs_direction_up ? color.new(#00BFFF, 0) : color.new(#FF1493, 0)) :
+           color.new(#00BFFF, 0)
+
+// ============================================================================
+// RS NEW HIGHS BEFORE PRICE (RSNHBP)
+// ============================================================================
+// Detect when RS line makes new high but price hasn't
+rs_lookback = 20  // lookback period for detecting new highs
+rs_at_new_high = rs_line_smoothed >= ta.highest(rs_line_smoothed, rs_lookback)
+price_at_new_high = close >= ta.highest(close, rs_lookback)
+
+// RS New High Before Price = RS makes new high BUT price doesn't
+rs_new_high_before_price = rs_at_new_high and not price_at_new_high
+
+// ============================================================================
+// PLOTTING
+// ============================================================================
+
+// Plot the RS Line
+plot(show_rs_line ? rs_line_smoothed : na,
+     title="RS Line",
+     color=rs_color,
+     linewidth=2,
+     style=plot.style_line)
+
+// Plot pink dots for RS New Highs Before Price
+plotshape(show_rs_new_high_dots and rs_new_high_before_price ? rs_line_smoothed : na,
+          title="RS New High Before Price",
+          location=location.absolute,
+          color=color.new(#FF1493, 0),
+          style=shape.circle,
+          size=size.small)
+
+// Plot RS Rating (1-99) as a separate line (optional, hidden by default)
+plot(show_rs_rating ? rs_rating : na,
+     title="RS Rating",
+     color=color.new(color.yellow, 0),
+     linewidth=1,
+     style=plot.style_line,
+     display=display.none)
+
+// Info Table
+if show_table and barstate.islast
+    var table info_table = table.new(position.top_right, 2, 6, bgcolor=color.white, border_width=1)
+
+    // Determine RS Rating color (green if strong, red if weak)
+    rs_rating_color = rs_rating >= 80 ? color.new(color.green, 0) :
+                      rs_rating >= 50 ? color.new(color.blue, 0) :
+                      color.new(color.red, 0)
+
+    table.cell(info_table, 0, 0, "Metric", text_color=color.black, text_size=size.small, bgcolor=color.new(color.gray, 80))
+    table.cell(info_table, 1, 0, "Value", text_color=color.black, text_size=size.small, bgcolor=color.new(color.gray, 80))
+
+    table.cell(info_table, 0, 1, "RS Rating", text_color=color.black, text_size=size.small)
+    table.cell(info_table, 1, 1, str.tostring(rs_rating), text_color=rs_rating_color, text_size=size.large, bgcolor=color.new(rs_rating_color, 90))
+
+    table.cell(info_table, 0, 2, "RS Line", text_color=color.black, text_size=size.small)
+    table.cell(info_table, 1, 2, str.tostring(rs_line_smoothed, "#.####"), text_color=rs_color, text_size=size.small)
+
+    table.cell(info_table, 0, 3, "Direction", text_color=color.black, text_size=size.small)
+    table.cell(info_table, 1, 3, rs_direction_up ? "▲ Up" : "▼ Down", text_color=rs_color, text_size=size.small)
+
+    table.cell(info_table, 0, 4, "Symbol ROC", text_color=color.black, text_size=size.small)
+    table.cell(info_table, 1, 4, str.tostring(symbol_roc, "#.##") + "%", text_color=color.black, text_size=size.small)
+
+    table.cell(info_table, 0, 5, "Benchmark ROC", text_color=color.black, text_size=size.small)
+    table.cell(info_table, 1, 5, str.tostring(benchmark_roc, "#.##") + "%", text_color=color.black, text_size=size.small)
+
+// ============================================================================
+// ALERT CONDITIONS (TraderLion Features)
+// ============================================================================
+
+// RS New Highs
+alertcondition(rs_at_new_high and rs_at_new_high[1] == false,
+               title="RS New High",
+               message="{{ticker}} RS Line reached new high")
+
+// RS New Highs Before Price (RSNHBP) - Key breakout signal
+alertcondition(rs_new_high_before_price,
+               title="RS New High Before Price (RSNHBP)",
+               message="{{ticker}} RS Line at new high while price has NOT - potential breakout emerging")
+
+// RS Rating alerts
+alertcondition(rs_rating >= 80 and rs_rating[1] < 80,
+               title="RS Rating Strong (80+)",
+               message="{{ticker}} RS Rating crossed above 80")
+
+alertcondition(rs_rating >= 90 and rs_rating[1] < 90,
+               title="RS Rating Elite (90+)",
+               message="{{ticker}} RS Rating crossed above 90 - Top 10%")
+
+// Direction change alerts
+alertcondition(rs_direction_up and not rs_direction_up[1],
+               title="RS Direction Turned Up",
+               message="{{ticker}} RS Line changed direction to UP")
+
+alertcondition(not rs_direction_up and rs_direction_up[1],
+               title="RS Direction Turned Down",
+               message="{{ticker}} RS Line changed direction to DOWN")

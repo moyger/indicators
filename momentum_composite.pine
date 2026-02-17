@@ -1,0 +1,121 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © Edgerunner Trading System
+
+
+//@version=6
+indicator("Momentum Composite", shorttitle="MC", format=format.volume, precision=2)
+
+// Input parameters
+rsi_length = input.int(10, "RSI Length", minval=1)
+rsi_ob = input.float(70, "RSI Overbought", minval=50, maxval=100)
+rsi_os = input.float(30, "RSI Oversold", minval=0, maxval=50)
+
+bb_length = input.int(20, "%B Length", minval=1)
+bb_mult = input.float(2.0, "%B Standard Deviation", minval=0.1, maxval=5.0)
+bb_ob = input.float(1.0, "%B Overbought", minval=0.5)
+bb_os = input.float(0.0, "%B Oversold", maxval=0.5)
+
+stoch_length = input.int(20, "StochClose Length", minval=1)
+stoch_smooth = input.int(1, "StochClose Smoothing", minval=1)
+stoch_ob = input.float(95, "StochClose Overbought", minval=80, maxval=100)
+stoch_os = input.float(5, "StochClose Oversold", minval=0, maxval=20)
+
+cci_length = input.int(20, "CCI Length", minval=1)
+cci_ob = input.float(200, "CCI Overbought", minval=100)
+cci_os = input.float(-200, "CCI Oversold", maxval=-100)
+
+roc_length = input.int(20, "Normalized ROC Length", minval=1)
+roc_ob = input.float(3.0, "ROC Overbought %", minval=1.0)
+roc_os = input.float(-3.0, "ROC Oversold %", maxval=-1.0)
+
+// Alert parameters
+alert_ob_extreme = input.int(4, "Extreme Overbought Alert", minval=3, maxval=5, group="Alert Settings")
+alert_ob_strong = input.int(3, "Strong Overbought Alert", minval=2, maxval=4, group="Alert Settings")
+alert_ob_moderate = input.int(2, "Moderate Overbought Alert", minval=1, maxval=3, group="Alert Settings")
+alert_os_moderate = input.int(-2, "Moderate Oversold Alert", minval=-3, maxval=-1, group="Alert Settings")
+alert_os_strong = input.int(-3, "Strong Oversold Alert", minval=-4, maxval=-2, group="Alert Settings")
+alert_os_extreme = input.int(-4, "Extreme Oversold Alert", minval=-5, maxval=-3, group="Alert Settings")
+
+// Calculate RSI
+rsi = ta.rsi(close, rsi_length)
+rsi_signal = rsi > rsi_ob ? 1 : rsi < rsi_os ? -1 : 0
+
+// Calculate %B (Bollinger Band %B)
+basis = ta.sma(close, bb_length)
+dev = bb_mult * ta.stdev(close, bb_length)
+upper = basis + dev
+lower = basis - dev
+bb_percent = (close - lower) / (upper - lower)
+bb_signal = bb_percent > bb_ob ? 1 : bb_percent < bb_os ? -1 : 0
+
+// Calculate Stochastic Close
+lowest_low = ta.lowest(close, stoch_length)
+highest_high = ta.highest(close, stoch_length)
+stoch_raw = 100 * (close - lowest_low) / (highest_high - lowest_low)
+stoch_close = ta.sma(stoch_raw, stoch_smooth)
+stoch_signal = stoch_close > stoch_ob ? 1 : stoch_close < stoch_os ? -1 : 0
+
+// Calculate CCI Close
+cci_close = ta.cci(close, cci_length)
+cci_signal = cci_close > cci_ob ? 1 : cci_close < cci_os ? -1 : 0
+
+// Calculate Normalized ROC
+roc = ta.roc(close, roc_length)
+roc_signal = roc > roc_ob ? 1 : roc < roc_os ? -1 : 0
+
+// Calculate Momentum Composite
+momentum_composite = rsi_signal + bb_signal + stoch_signal + cci_signal + roc_signal
+
+// Plot the indicator
+color_green = color.new(color.green, 0)
+color_red = color.new(color.red, 0)
+color_gray = color.new(color.gray, 50)
+
+plot_color = momentum_composite > 0 ? color_green : momentum_composite < 0 ? color_red : color_gray
+
+plot(momentum_composite, title="Momentum Composite", color=plot_color, style=plot.style_columns, linewidth=2)
+
+// Add horizontal reference lines
+hline(3, "Extreme Overbought", color=color.red, linestyle=hline.style_dashed)
+hline(-3, "Extreme Oversold", color=color.green, linestyle=hline.style_dashed)
+hline(0, "Zero Line", color=color.gray, linestyle=hline.style_solid)
+
+// Add background coloring for extreme levels
+bgcolor(momentum_composite >= 3 ? color.new(color.red, 90) : momentum_composite <= -3 ? color.new(color.green, 90) : na)
+
+// Table for current values (optional)
+if barstate.islast
+    var table info_table = table.new(position.top_right, 2, 7, bgcolor=color.white, border_width=1)
+    table.cell(info_table, 0, 0, "Indicator", text_color=color.black, text_size=size.small)
+    table.cell(info_table, 1, 0, "Signal", text_color=color.black, text_size=size.small)
+    table.cell(info_table, 0, 1, "RSI", text_color=color.black, text_size=size.small)
+    table.cell(info_table, 1, 1, str.tostring(rsi_signal), text_color=color.black, text_size=size.small)
+    table.cell(info_table, 0, 2, "%B", text_color=color.black, text_size=size.small)
+    table.cell(info_table, 1, 2, str.tostring(bb_signal), text_color=color.black, text_size=size.small)
+    table.cell(info_table, 0, 3, "StochClose", text_color=color.black, text_size=size.small)
+    table.cell(info_table, 1, 3, str.tostring(stoch_signal), text_color=color.black, text_size=size.small)
+    table.cell(info_table, 0, 4, "CCI", text_color=color.black, text_size=size.small)
+    table.cell(info_table, 1, 4, str.tostring(cci_signal), text_color=color.black, text_size=size.small)
+    table.cell(info_table, 0, 5, "ROC", text_color=color.black, text_size=size.small)
+    table.cell(info_table, 1, 5, str.tostring(roc_signal), text_color=color.black, text_size=size.small)
+    table.cell(info_table, 0, 6, "Composite", text_color=color.black, text_size=size.small)
+    table.cell(info_table, 1, 6, str.tostring(momentum_composite), text_color=momentum_composite > 0 ? color.red : momentum_composite < 0 ? color.green : color.black, text_size=size.small)
+
+// Alert conditions
+alertcondition(momentum_composite >= alert_ob_extreme, title="Extreme Overbought", message="Momentum Composite reached extreme overbought level: {{plot_0}}")
+alertcondition(momentum_composite >= alert_ob_strong, title="Strong Overbought", message="Momentum Composite reached strong overbought level: {{plot_0}}")
+alertcondition(momentum_composite >= alert_ob_moderate, title="Moderate Overbought", message="Momentum Composite reached moderate overbought level: {{plot_0}}")
+alertcondition(momentum_composite <= alert_os_moderate, title="Moderate Oversold", message="Momentum Composite reached moderate oversold level: {{plot_0}}")
+alertcondition(momentum_composite <= alert_os_strong, title="Strong Oversold", message="Momentum Composite reached strong oversold level: {{plot_0}}")
+alertcondition(momentum_composite <= alert_os_extreme, title="Extreme Oversold", message="Momentum Composite reached extreme oversold level: {{plot_0}}")
+
+// Crossover alerts for entering/exiting levels
+alertcondition(ta.crossover(momentum_composite, alert_ob_moderate), title="Crossed Above Moderate OB", message="Momentum Composite crossed above moderate overbought threshold")
+alertcondition(ta.crossunder(momentum_composite, alert_ob_moderate), title="Crossed Below Moderate OB", message="Momentum Composite crossed below moderate overbought threshold")
+alertcondition(ta.crossunder(momentum_composite, alert_os_moderate), title="Crossed Below Moderate OS", message="Momentum Composite crossed below moderate oversold threshold")
+alertcondition(ta.crossover(momentum_composite, alert_os_moderate), title="Crossed Above Moderate OS", message="Momentum Composite crossed above moderate oversold threshold")
+
+alertcondition(ta.crossover(momentum_composite, alert_ob_strong), title="Crossed Above Strong OB", message="Momentum Composite crossed above strong overbought threshold")
+alertcondition(ta.crossunder(momentum_composite, alert_ob_strong), title="Crossed Below Strong OB", message="Momentum Composite crossed below strong overbought threshold")
+alertcondition(ta.crossunder(momentum_composite, alert_os_strong), title="Crossed Below Strong OS", message="Momentum Composite crossed below strong oversold threshold")
+alertcondition(ta.crossover(momentum_composite, alert_os_strong), title="Crossed Above Strong OS", message="Momentum Composite crossed above strong oversold threshold")
